@@ -1,0 +1,59 @@
+name: Build Lunarnel IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find project or workspace
+        id: target
+        run: |
+          XCODEPROJ=$(find . -maxdepth 3 -name "*.xcodeproj" -not -path "*/.*" | head -n 1)
+          echo "xcodeproj=${XCODEPROJ}" >> "$GITHUB_OUTPUT"
+          if [ -z "$XCODEPROJ" ]; then
+            echo "Не найден .xcodeproj в репозитории"
+            exit 1
+          fi
+          SCHEME=$(xcodebuild -list -json -project "$XCODEPROJ" | python3 -c "import sys,json; d=json.load(sys.stdin); p=d.get('project',{}); s=p.get('schemes',[]); print(s[0] if s else 'lara')")
+          echo "scheme=${SCHEME}" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "${{ steps.target.outputs.xcodeproj }}" \
+            -scheme "${{ steps.target.outputs.scheme }}" || true
+
+      - name: Archive iOS app
+        run: |
+          xcodebuild clean archive \
+            -project "${{ steps.target.outputs.xcodeproj }}" \
+            -scheme "${{ steps.target.outputs.scheme }}" \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath "$RUNNER_TEMP/Lunarnel.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Pack IPA
+        run: |
+          APP_PATH=$(find "$RUNNER_TEMP/Lunarnel.xcarchive/Products/Applications" -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/"
+          mkdir -p dist
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/dist/Lunarnel-unsigned.ipa" Payload)
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lunarnel-IPA
+          path: dist/Lunarnel-unsigned.ipa
+          if-no-files-found: error
